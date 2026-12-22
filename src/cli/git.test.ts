@@ -49,7 +49,8 @@ describe("repoNameFromCommonDir", () => {
 
 describe("run", () => {
   test("returns trimmed stdout", async () => {
-    expect(await run(["git", "--version"])).toMatch(/^git version \S+$/);
+    // Apple's build adds a suffix: "git version 2.50.1 (Apple Git-155)".
+    expect(await run(["git", "--version"])).toMatch(/^git version \S+( \(.+\))?$/);
   });
 
   test("accepts an allowed non-zero exit", async () => {

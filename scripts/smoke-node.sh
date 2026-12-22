@@ -4,12 +4,12 @@
 # Usage: scripts/smoke-node.sh  (NODE=/path/to/node to pick a binary)
 set -euo pipefail
 NODE=${NODE:-node}
-$NODE dist/cli/index.js --version
+"$NODE" dist/cli/index.js --version
 # Starts the CLI with the given args, waits for its URL and requests each path.
 smoke() {
   local args=$1; shift
   local log; log=$(mktemp)
-  $NODE dist/cli/index.js --no-open --port 0 $args 2>"$log" &
+  "$NODE" dist/cli/index.js --no-open --port 0 $args 2>"$log" &
   local pid=$! url=""
   for _ in $(seq 50); do
     url=$(grep -o 'http://localhost:[0-9]*' "$log" || true)
