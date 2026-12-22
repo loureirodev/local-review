@@ -9,7 +9,7 @@ describe("node:http adapter", () => {
 
   beforeAll(async () => {
     server = createServer(async (req, res) => {
-      const request = toRequest(req, "http://localhost");
+      const request = toRequest(req, "http://localhost", 1024);
       const body = await request.text();
       const response = new Response(`${request.method} ${new URL(request.url).pathname} ${body}`, {
         status: 201,

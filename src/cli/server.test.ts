@@ -34,6 +34,7 @@ describe("startServer", () => {
       extraArgs: [],
       devMode: false,
       webDistDir: web,
+      maxBodyBytes: 1024,
     });
   });
 
@@ -103,4 +104,22 @@ describe("startServer", () => {
       expect(res.status).toBe(404);
     },
   );
+
+  test("refuses a body declared over the limit with 413", async () => {
+    const res = await fetch(`${base}/api/settings`, { method: "PATCH", body: "x".repeat(2000) });
+    expect(res.status).toBe(413);
+  });
+
+  test("refuses an undeclared body over the limit with 413", async () => {
+    const body = new ReadableStream({
+      start(controller) {
+        for (let i = 0; i < 4; i++) controller.enqueue(new Uint8Array(512).fill(32));
+        controller.enqueue(new TextEncoder().encode("{}"));
+        controller.close();
+      },
+    });
+    const res = await fetch(`${base}/api/settings`, { method: "PATCH", body });
+    expect(res.status).toBe(413);
+    expect((await fetch(`${base}/api/session`)).status).toBe(200);
+  });
 });

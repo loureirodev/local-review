@@ -22,7 +22,7 @@ import {
 import { patchSettings, readSettings } from "./config";
 import { listFolder, readFolderFile, resolveFolderImage } from "./folder";
 import { getCheckout, getGitDiff, getRepoName, getRepoRoot } from "./git";
-import { toRequest, toWebStream, writeResponse } from "./node-http";
+import { declaresBodyOver, toRequest, toWebStream, writeResponse } from "./node-http";
 import { deserializeReview } from "./xml-deserializer";
 import { serializeReview } from "./xml-serializer";
 
@@ -39,6 +39,8 @@ export interface ServerOptions {
   themeOverride?: "light" | "dark";
   /** Built web assets; defaults to the `dist/web` next to the CLI. */
   webDistDir?: string;
+  /** Largest request body accepted; defaults to `MAX_BODY_BYTES`. */
+  maxBodyBytes?: number;
 }
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -267,18 +269,27 @@ function getMimeType(path: string): string {
   return "application/octet-stream";
 }
 
+/** The handlers hold the whole body in memory, and node:http sets no limit. */
+const MAX_BODY_BYTES = 128 * 1024 * 1024;
+
 const DEFAULT_HOST = "127.0.0.1";
 const LOOPBACK_HOSTS = new Set([DEFAULT_HOST, "localhost", "::1"]);
 
+/** Whether `http://localhost` reaches a server listening on `host`. */
+export function isOnLocalhost(host: string): boolean {
+  return [DEFAULT_HOST, "localhost", "0.0.0.0", "::"].includes(host);
+}
+
 /** URL that reaches a server listening on `host` from this machine. */
 export function localUrl(host: string, port: number): string {
-  if ([DEFAULT_HOST, "0.0.0.0", "::"].includes(host)) return `http://localhost:${port}`;
+  if (isOnLocalhost(host)) return `http://localhost:${port}`;
   return `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
 }
 
 /** Start the server; resolves with its URL once it is listening. */
 export async function startServer(opts: ServerOptions): Promise<string> {
   const host = opts.host ?? DEFAULT_HOST;
+  const maxBodyBytes = opts.maxBodyBytes ?? MAX_BODY_BYTES;
   const webDistDir = opts.webDistDir ?? getWebDistDir();
 
   async function handle(req: Request): Promise<Response> {
@@ -333,9 +344,20 @@ export async function startServer(opts: ServerOptions): Promise<string> {
 
   const server = createServer(async (req, res) => {
     try {
+      let tooLarge = declaresBodyOver(req, maxBodyBytes);
+      let response: Response | undefined;
       // Only the path and query are read, so the origin is fixed rather than
       // taken from the Host header.
-      await writeResponse(await handle(toRequest(req, "http://localhost")), res);
+      if (!tooLarge) {
+        const request = toRequest(req, "http://localhost", maxBodyBytes, () => {
+          tooLarge = true;
+        });
+        response = await handle(request);
+      }
+      if (tooLarge || !response) {
+        response = jsonResponse({ error: "Request body too large" }, 413);
+      }
+      await writeResponse(response, res);
     } catch {
       if (res.headersSent) {
         res.destroy();

@@ -21,8 +21,40 @@ export function toWebStream(stream: Readable): ReadableStream<Uint8Array> {
   return Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>;
 }
 
-/** `IncomingMessage` → `Request`, with the body streamed. */
-export function toRequest(req: IncomingMessage, origin: string): Request {
+/** Whether the request declares a body larger than `maxBytes`. */
+export function declaresBodyOver(req: IncomingMessage, maxBytes: number): boolean {
+  return Number(req.headers["content-length"] ?? 0) > maxBytes;
+}
+
+/** Fails the stream once it ends if it went past `maxBytes`, for bodies sent
+ *  without a declared length. The excess is read and dropped: left unread, it
+ *  would reach the next request of the connection. */
+function limitBytes(
+  maxBytes: number,
+  onExceeded: () => void,
+): TransformStream<Uint8Array, Uint8Array> {
+  let received = 0;
+  return new TransformStream({
+    transform(chunk, controller) {
+      received += chunk.byteLength;
+      if (received <= maxBytes) controller.enqueue(chunk);
+    },
+    flush(controller) {
+      if (received <= maxBytes) return;
+      onExceeded();
+      controller.error(new Error("Request body too large"));
+    },
+  });
+}
+
+/** `IncomingMessage` → `Request`, with the body streamed. Reading more than
+ *  `maxBodyBytes` calls `onExceeded` and fails. */
+export function toRequest(
+  req: IncomingMessage,
+  origin: string,
+  maxBodyBytes: number,
+  onExceeded: () => void = () => {},
+): Request {
   const headers = new Headers();
   for (let i = 0; i < req.rawHeaders.length; i += 2) {
     const name = req.rawHeaders[i];
@@ -33,7 +65,7 @@ export function toRequest(req: IncomingMessage, origin: string): Request {
   return new Request(new URL(req.url ?? "/", origin), {
     method,
     headers,
-    body: hasBody ? toWebStream(req) : undefined,
+    body: hasBody ? toWebStream(req).pipeThrough(limitBytes(maxBodyBytes, onExceeded)) : undefined,
     // Required by Node's fetch for a streamed body; not yet in the DOM typings.
     duplex: "half",
   } as RequestInit);
