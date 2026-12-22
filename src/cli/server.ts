@@ -1,7 +1,11 @@
-// Bun HTTP server: serves the frontend and exposes the API
+// HTTP server: serves the frontend and exposes the API
 
-import { existsSync } from "node:fs";
-import { extname, join, resolve } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { mkdir, open, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type {
   DiffResponse,
   DisplaySettings,
@@ -18,11 +22,14 @@ import {
 import { patchSettings, readSettings } from "./config";
 import { listFolder, readFolderFile, resolveFolderImage } from "./folder";
 import { getCheckout, getGitDiff, getRepoName, getRepoRoot } from "./git";
+import { toRequest, toWebStream, writeResponse } from "./node-http";
 import { deserializeReview } from "./xml-deserializer";
 import { serializeReview } from "./xml-serializer";
 
-interface ServerOptions {
+export interface ServerOptions {
   port: number;
+  /** Address to listen on; defaults to loopback, as there is no authentication. */
+  host?: string;
   cwd: string;
   outputFile: string;
   loadExisting: boolean;
@@ -30,6 +37,8 @@ interface ServerOptions {
   extraArgs: string[];
   devMode: boolean;
   themeOverride?: "light" | "dark";
+  /** Built web assets; defaults to the `dist/web` next to the CLI. */
+  webDistDir?: string;
 }
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -39,17 +48,29 @@ function jsonResponse(data: unknown, status = 200): Response {
   });
 }
 
+/** Stream a file from disk as the response body. Rejects when it can't be
+ *  opened, while the status can still be chosen. */
+async function fileResponse(path: string, headers: HeadersInit): Promise<Response> {
+  const file = await open(path, "r");
+  return new Response(toWebStream(file.createReadStream()), { headers });
+}
+
+function isFile(path: string): boolean {
+  return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+}
+
 /** Resolve the directory where built web assets live. */
 function getWebDistDir(): string {
+  const here = dirname(fileURLToPath(import.meta.url));
   // When running from dist/cli/index.js, web assets are at dist/web/
   // Check for index.html to distinguish built output from source directory
-  const fromDist = resolve(import.meta.dir, "../web");
+  const fromDist = resolve(here, "../web");
   if (existsSync(join(fromDist, "index.html")) && existsSync(join(fromDist, "assets"))) {
     return fromDist;
   }
 
   // When running from source (src/cli/index.ts), built output is at dist/web/
-  const fromRoot = resolve(import.meta.dir, "../../dist/web");
+  const fromRoot = resolve(here, "../../dist/web");
   if (existsSync(join(fromRoot, "index.html"))) return fromRoot;
 
   return fromDist; // Fallback
@@ -142,16 +163,19 @@ async function handleApiRequest(req: Request, url: URL, opts: ServerOptions): Pr
     if ("error" in result) {
       return jsonResponse({ error: "Image not found" }, result.error === "too-large" ? 413 : 404);
     }
-    return new Response(Bun.file(result.path), {
-      headers: {
+    try {
+      return await fileResponse(result.path, {
         "Content-Type": result.type,
         // An SVG opened directly is a document: keep its scripts from running
         // on the app's origin.
         "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
         "X-Content-Type-Options": "nosniff",
         "Cache-Control": "no-cache",
-      },
-    });
+      });
+    } catch {
+      // An unreadable image answers like a missing one.
+      return jsonResponse({ error: "Image not found" }, 404);
+    }
   }
 
   // GET /api/review — load existing review from XML file (null if --existing not set or file absent)
@@ -161,7 +185,7 @@ async function handleApiRequest(req: Request, url: URL, opts: ServerOptions): Pr
     }
     try {
       const outputPath = resolve(opts.cwd, opts.outputFile);
-      const xml = await Bun.file(outputPath).text();
+      const xml = await readFile(outputPath, "utf8");
       return jsonResponse(deserializeReview(xml));
     } catch {
       return jsonResponse(null);
@@ -180,7 +204,8 @@ async function handleApiRequest(req: Request, url: URL, opts: ServerOptions): Pr
       }
       const xml = serializeReview(state);
       const outputPath = resolve(opts.cwd, opts.outputFile);
-      await Bun.write(outputPath, xml);
+      await mkdir(dirname(outputPath), { recursive: true });
+      await writeFile(outputPath, xml);
       return jsonResponse({ ok: true, path: outputPath });
     } catch (err) {
       return jsonResponse(
@@ -242,71 +267,103 @@ function getMimeType(path: string): string {
   return "application/octet-stream";
 }
 
-export function startServer(opts: ServerOptions): number {
-  const webDistDir = getWebDistDir();
+const DEFAULT_HOST = "127.0.0.1";
+const LOOPBACK_HOSTS = new Set([DEFAULT_HOST, "localhost", "::1"]);
 
-  const server = Bun.serve({
-    port: opts.port,
-    hostname: "0.0.0.0",
+/** URL that reaches a server listening on `host` from this machine. */
+export function localUrl(host: string, port: number): string {
+  if ([DEFAULT_HOST, "0.0.0.0", "::"].includes(host)) return `http://localhost:${port}`;
+  return `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
+}
 
-    async fetch(req) {
-      const url = new URL(req.url);
-      const pathname = url.pathname;
+/** Start the server; resolves with its URL once it is listening. */
+export async function startServer(opts: ServerOptions): Promise<string> {
+  const host = opts.host ?? DEFAULT_HOST;
+  const webDistDir = opts.webDistDir ?? getWebDistDir();
 
-      // API routes
-      if (pathname.startsWith("/api/")) {
-        return handleApiRequest(req, url, opts);
-      }
+  async function handle(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const pathname = url.pathname;
 
-      // In dev mode, proxy to Vite dev server
-      if (opts.devMode) {
-        try {
-          const viteUrl = `http://localhost:5173${pathname}`;
-          const viteResp = await fetch(viteUrl, {
-            method: req.method,
-            headers: req.headers,
-            body: req.method !== "GET" ? req.body : undefined,
-          });
-          return new Response(viteResp.body, {
-            status: viteResp.status,
-            headers: viteResp.headers,
-          });
-        } catch {
-          // Vite not running, fall through to static files
-        }
-      }
+    // API routes
+    if (pathname.startsWith("/api/")) {
+      return handleApiRequest(req, url, opts);
+    }
 
-      // Serve static files from the web dist
-      let filePath = join(webDistDir, pathname === "/" ? "index.html" : pathname);
-
-      if (existsSync(filePath)) {
-        const file = Bun.file(filePath);
-        return new Response(file, {
-          headers: { "Content-Type": getMimeType(filePath) },
+    // In dev mode, proxy to Vite dev server
+    if (opts.devMode) {
+      try {
+        const viteUrl = `http://localhost:5173${pathname}${url.search}`;
+        const viteResp = await fetch(viteUrl, {
+          method: req.method,
+          headers: req.headers,
+          body: req.method !== "GET" ? req.body : undefined,
+          duplex: "half",
+        } as RequestInit);
+        return new Response(viteResp.body, {
+          status: viteResp.status,
+          headers: viteResp.headers,
         });
+      } catch {
+        // Vite not running, fall through to static files
       }
+    }
 
-      // Missing asset requests must 404 - serving index.html here yields a blank
-      // page (the browser parses HTML as JS/CSS) when a cached index references
-      // stale asset hashes.
-      if (extname(pathname) !== "") {
-        return new Response("Not Found", { status: 404 });
-      }
+    // Serve static files from the web dist
+    const filePath = join(webDistDir, pathname === "/" ? "index.html" : pathname);
+    if (isFile(filePath)) {
+      return fileResponse(filePath, { "Content-Type": getMimeType(filePath) });
+    }
 
-      // SPA fallback: serve index.html for any non-file path
-      filePath = join(webDistDir, "index.html");
-      if (existsSync(filePath)) {
-        const file = Bun.file(filePath);
-        return new Response(file, {
-          headers: { "Content-Type": "text/html" },
-        });
-      }
-
+    // Missing asset requests must 404 - serving index.html here yields a blank
+    // page (the browser parses HTML as JS/CSS) when a cached index references
+    // stale asset hashes.
+    if (extname(pathname) !== "") {
       return new Response("Not Found", { status: 404 });
-    },
+    }
+
+    // SPA fallback: serve index.html for any non-file path
+    const indexPath = join(webDistDir, "index.html");
+    if (isFile(indexPath)) {
+      return fileResponse(indexPath, { "Content-Type": "text/html" });
+    }
+
+    return new Response("Not Found", { status: 404 });
+  }
+
+  const server = createServer(async (req, res) => {
+    try {
+      // Only the path and query are read, so the origin is fixed rather than
+      // taken from the Host header.
+      await writeResponse(await handle(toRequest(req, "http://localhost")), res);
+    } catch {
+      if (res.headersSent) {
+        res.destroy();
+      } else {
+        res.statusCode = 500;
+        res.end("Internal Server Error");
+      }
+    }
   });
 
-  const port = server.port ?? opts.port;
-  console.error(`local-review server running at http://localhost:${port}`);
-  return port;
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", (err: NodeJS.ErrnoException) => {
+      reject(
+        err.code === "EADDRINUSE"
+          ? new Error(`Failed to start server. Is port ${opts.port} in use?`)
+          : err,
+      );
+    });
+    server.listen(opts.port, host, () => resolve());
+  });
+
+  const { port } = server.address() as AddressInfo;
+  const url = localUrl(host, port);
+  console.error(`local-review server running at ${url}`);
+  if (!LOOPBACK_HOSTS.has(host)) {
+    console.error(
+      `Warning: listening on ${host} without authentication. Anyone who can reach it can read the code and overwrite the review.`,
+    );
+  }
+  return url;
 }

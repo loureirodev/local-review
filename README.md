@@ -39,6 +39,7 @@ Your agent will automatically detect the skill on the next session.
 ### Requirements
 
 - An AI coding agent that supports skills (e.g., [Claude Code](https://claude.ai/code), Cursor, Windsurf)
+- [Node.js](https://nodejs.org) 22 or newer: the skill runs the CLI through `npx` when `local-review` is not installed
 - [`gh` CLI](https://cli.github.com) (GitHub) or [`glab` CLI](https://gitlab.com/gitlab-org/cli) (GitLab), **or** a `GITHUB_TOKEN` / `GITLAB_TOKEN` environment variable
 
 ### Importing PR/MR comments
@@ -103,8 +104,25 @@ The `review.xml` format is documented by the XSD schema bundled with the skill a
 
 ## Installation
 
+Run it without installing:
+
 ```bash
-npm install -g @loureirodev/local-review
+npx @loureirodev/local-review@beta --branch
+```
+
+Keep the `@beta` tag until 1.0.0 is released: without it, npm installs 0.3.1, which needs Bun and lacks `check`, `--branch` and `--folder`.
+
+Other package runners work the same way:
+
+```bash
+pnpm dlx @loureirodev/local-review@beta
+bunx --bun @loureirodev/local-review@beta   # --bun runs it on Bun even without Node
+```
+
+If you use it often, install it globally to get the `local-review` command:
+
+```bash
+npm install -g @loureirodev/local-review@beta
 ```
 
 Also available from GitHub Packages — configure `.npmrc` first:
@@ -115,8 +133,30 @@ Also available from GitHub Packages — configure `.npmrc` first:
 
 ### Requirements
 
-- [Bun](https://bun.sh) runtime (the CLI runs on Bun)
+- [Node.js](https://nodejs.org) 22 or newer. [Bun](https://bun.sh) also runs it, but is not required. Without Node, launch it through Bun (see below)
 - A git repository (not needed for `--folder`)
+
+### Upgrading from 1.0.0-beta.1 or earlier
+
+Earlier versions ran on Bun and installed the UI libraries as dependencies (about 300 MB). Newer versions run on Node and install no dependencies (about 18 MB).
+
+- **Global npm install**: run `npm install -g @loureirodev/local-review@beta`. npm replaces the package and deletes its old dependencies.
+- **Bun only, no Node**: the `local-review` command now starts with `#!/usr/bin/env node` and fails with `env: node: No such file or directory`. Install Node 22, or launch it through Bun:
+
+  ```bash
+  bunx --bun @loureirodev/local-review@beta
+  bun "$(which local-review)"   # the globally installed command
+  ```
+
+- **Agent skill**: copy `.claude/skills/local-review` into your projects again. The new skill falls back to `npx` when `local-review` is not installed.
+- **Disk space**: package managers keep old versions in their caches. To free it:
+
+  ```bash
+  npm cache clean --force   # npm downloads
+  rm -rf ~/.npm/_npx        # copies run with npx
+  bun pm cache rm           # Bun
+  pnpm store prune          # pnpm
+  ```
 
 ## Standalone Usage
 
@@ -164,6 +204,8 @@ Modes (fixed for the session):
 
 Options:
   --port <port>        Port to listen on (default: random available port)
+  --host <address>     Address to listen on (default: 127.0.0.1). 0.0.0.0 opens it to
+                       the network, without authentication
   --no-open            Don't open the browser automatically
   --output-file <file> Output file for review XML (default: ./review.xml)
   --existing           Load existing review.xml on startup (mode taken from it)

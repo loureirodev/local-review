@@ -1,33 +1,55 @@
-// Git operations using Bun.spawn
+// Git operations
 
+import { spawn } from "node:child_process";
 import { basename, dirname } from "node:path";
 import type { DiffSource } from "../shared/types";
 
-/** Run a shell command and return its stdout. */
-async function run(cmd: string[], cwd?: string, allowedExitCodes: number[] = [0]): Promise<string> {
-  const proc = Bun.spawn(cmd, {
-    cwd,
-    stdout: "pipe",
-    stderr: "pipe",
+/** Run a command and return its trimmed stdout. */
+export function run(
+  cmd: string[],
+  cwd?: string,
+  allowedExitCodes: number[] = [0],
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(cmd[0], cmd.slice(1), { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    proc.on("error", reject);
+    // Out of descriptors (EMFILE), Node returns the process without its pipes.
+    proc.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
+    proc.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
+    proc.on("close", (exitCode) => {
+      if (exitCode === null || !allowedExitCodes.includes(exitCode)) {
+        reject(
+          new Error(`Command failed: ${cmd.join(" ")}\n${Buffer.concat(stderr).toString("utf8")}`),
+        );
+        return;
+      }
+      resolve(Buffer.concat(stdout).toString("utf8").trim());
+    });
   });
-  const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-  if (!allowedExitCodes.includes(exitCode)) {
-    const stderr = await new Response(proc.stderr).text();
-    throw new Error(`Command failed: ${cmd.join(" ")}\n${stderr}`);
-  }
-  return stdout.trim();
 }
+
+/** `git diff` processes running at once: each one holds two pipes, and all of
+ *  them together would exhaust the descriptors of a repository with many files. */
+const UNTRACKED_CONCURRENCY = 16;
 
 async function getUntrackedPatch(cwd?: string): Promise<string> {
   const output = await run(["git", "ls-files", "--others", "--exclude-standard"], cwd);
   if (!output) return "";
 
   const files = output.split("\n").filter(Boolean);
-  const patches = await Promise.all(
-    files.map((filePath) =>
-      run(["git", "diff", "--no-index", "--", "/dev/null", filePath], cwd, [0, 1]),
-    ),
-  );
+  const patches: string[] = [];
+  for (let i = 0; i < files.length; i += UNTRACKED_CONCURRENCY) {
+    const batch = files.slice(i, i + UNTRACKED_CONCURRENCY);
+    patches.push(
+      ...(await Promise.all(
+        batch.map((filePath) =>
+          run(["git", "diff", "--no-index", "--", "/dev/null", filePath], cwd, [0, 1]),
+        ),
+      )),
+    );
+  }
   return patches.filter(Boolean).join("\n");
 }
 

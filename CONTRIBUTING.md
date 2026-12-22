@@ -6,8 +6,8 @@ Contributions are welcome! Please feel free to submit issues and pull requests.
 
 ### Prerequisites
 
-- [Bun](https://bun.sh) runtime installed
-- [Node.js](https://nodejs.org) 22+ (for publishing steps only)
+- [Bun](https://bun.sh): the development toolchain (install, tests, scripts, build)
+- [Node.js](https://nodejs.org) 22+: the runtime the published CLI targets
 
 ### Getting Started
 
@@ -17,7 +17,7 @@ cd local-review
 bun install
 ```
 
-Use **bun** for everything.
+Use **bun** for everything in development. The published CLI runs on Node 22+ (and on Bun), so `src/cli` uses `node:*` APIs only, never the `Bun` global outside tests. CI enforces it with `scripts/smoke-node.sh`, which starts the built CLI on Node 22.
 
 ### Development Mode
 
@@ -32,8 +32,8 @@ This starts the CLI server with `--dev`, which pins it to port 3000 (outside dev
 | Command | Purpose |
 |---------|---------|
 | `bun run dev` | Start dev mode (Vite HMR + CLI server) |
-| `bun run build` | Build frontend (Vite) + CLI (bun build) |
-| `bun run preview` | Run the built production binary |
+| `bun run build` | Build frontend (Vite) + CLI (bun build, Node target) |
+| `bun run preview` | Run the built production binary on Node |
 | `bun run typecheck` | TypeScript type checking |
 | `bun test` | Run all tests (`bun test path/to/file.test.ts` for one file) |
 | `bun run lint` | Biome linter |
@@ -42,7 +42,7 @@ This starts the CLI server with `--dev`, which pins it to port 3000 (outside dev
 | `bun run format` | Biome formatter |
 | `bun run react-doctor` | React best-practice checks |
 
-CI runs `biome ci`, `react-doctor`, typecheck and build; all must pass.
+CI runs `biome ci`, `react-doctor`, typecheck, build and a Node 22 smoke test of the built CLI; all must pass.
 
 ## Project Structure
 
@@ -50,14 +50,16 @@ CI runs `biome ci`, `react-doctor`, typecheck and build; all must pass.
 local-review/
 ├── .claude/skills/local-review/  # Agent skill shipped to users (see below)
 ├── src/
-│   ├── cli/                      # Bun backend
+│   ├── cli/                      # Node backend (also runs on Bun)
 │   │   ├── index.ts              # CLI entry point (arg parsing, `check` command)
 │   │   ├── server.ts             # HTTP server + API routes
+│   │   ├── node-http.ts          # node:http ⇄ Fetch API (Request/Response) adapter
 │   │   ├── git.ts                # Git operations
 │   │   ├── folder.ts             # Folder review mode (listing, guarded reads)
 │   │   ├── review-check.ts       # Existing review vs current checkout, launch mode
 │   │   ├── config.ts             # Display settings persisted on disk
 │   │   ├── open-browser.ts       # Cross-platform browser opener
+│   │   ├── which.ts              # PATH lookup for executables
 │   │   ├── xml-serializer.ts     # Review → XML
 │   │   └── xml-deserializer.ts   # XML → review
 │   ├── web/                      # React frontend
@@ -78,9 +80,10 @@ Tests sit next to their source as `*.test.ts`.
 
 ## Architecture
 
-- **Single server process**: `Bun.serve()` handles both API routes and static file serving
+- **Single server process**: `node:http` handles both API routes and static file serving. The handlers are written against the Fetch API (`Request` → `Response`); `node-http.ts` bridges them
 - **Dev proxy**: In dev mode, the CLI server proxies non-API requests to Vite on port 5173. Vite proxies `/api` requests back to the CLI server on port 3000.
-- **No Vite proxy in production**: Built frontend assets are served directly by Bun
+- **No Vite proxy in production**: Built frontend assets are served directly by the CLI server
+- **Zero runtime dependencies**: Vite bundles the UI libraries into `dist/web` and the CLI imports none, so every package is a `devDependency`. Keep it that way: a runtime dependency is downloaded by every `npx` run
 - **API-first design**: Frontend communicates via REST API at `/api/*`
 - **Shared types**: TypeScript types shared between CLI and web via `src/shared/types.ts`
 - **Path alias**: `@shared` maps to `src/shared` (configured in both `vite.config.ts` and `tsconfig.json`)
@@ -140,5 +143,7 @@ Publishing is automated via GitHub Actions. When a version tag is pushed, the CI
 ### Prereleases
 
 A version with a prerelease suffix (`1.0.0-beta.1`, `1.0.0-rc.1`) is published under the npm dist-tag named by its identifier (`beta`, `rc`) instead of `latest`, and its GitHub Release is marked as a pre-release. Users install it with `npm i @loureirodev/local-review@beta`.
+
+While `latest` is still 0.x, `README.md` installs with `@beta`. Remove the tag there when releasing 1.0.0.
 
 **Tip:** Run `npm publish --dry-run` locally to verify package contents before tagging.

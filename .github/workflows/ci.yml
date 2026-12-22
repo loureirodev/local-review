@@ -45,3 +45,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun run build
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Smoke test the built CLI on Node
+        run: scripts/smoke-node.sh
