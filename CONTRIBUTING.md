@@ -92,7 +92,7 @@ Tests sit next to their source as `*.test.ts`.
 
 ## The `local-review` skill
 
-`.claude/skills/local-review/` ships to users: the README tells them to copy it into their projects. The `review.xml` format is one contract spread across several files, and a change to it updates all of them together:
+`.claude/skills/local-review/` ships to users: the README tells them to install it with `npx skills add`, which reads it from the default branch, or to copy it into their projects. The `review.xml` format is one contract spread across several files, and a change to it updates all of them together:
 
 - `src/shared/types.ts`, `src/cli/xml-serializer.ts` and `src/cli/xml-deserializer.ts`, covered by `src/cli/xml.test.ts`
 - `.claude/skills/local-review/assets/review.xsd` and `references/xml-format.md`

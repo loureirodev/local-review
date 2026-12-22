@@ -27,10 +27,17 @@ local-review ships an agent skill that automates the import and apply steps. Com
 
 ### Setup
 
-Copy the skill into your project:
+Install the skill in your project with [`skills`](https://github.com/vercel-labs/skills), which detects your agent:
 
 ```bash
-# From a clone of the local-review repo
+npx skills add loureirodev/local-review
+```
+
+Add `-g` to install it for all your projects, and run `npx skills update local-review` to update it.
+
+Or copy it by hand from a clone of this repository:
+
+```bash
 cp -r .claude/skills/local-review <your-project>/.claude/skills/local-review
 ```
 
@@ -110,7 +117,7 @@ Run it without installing:
 npx @loureirodev/local-review@beta --branch
 ```
 
-Keep the `@beta` tag until 1.0.0 is released: without it, npm installs 0.3.1, which needs Bun and lacks `check`, `--branch` and `--folder`.
+Keep the `@beta` tag until 1.0.0 is released: this README describes that version.
 
 Other package runners work the same way:
 
@@ -138,25 +145,28 @@ Also available from GitHub Packages — configure `.npmrc` first:
 
 ### Upgrading from 1.0.0-beta.1 or earlier
 
-Earlier versions ran on Bun and installed the UI libraries as dependencies (about 300 MB). Newer versions run on Node and install no dependencies (about 18 MB).
+The CLI now runs on Node 22 or newer and installs no dependencies (about 18 MB in total).
 
-- **Global npm install**: run `npm install -g @loureirodev/local-review@beta`. npm replaces the package and deletes its old dependencies.
-- **Bun only, no Node**: the `local-review` command now starts with `#!/usr/bin/env node` and fails with `env: node: No such file or directory`. Install Node 22, or launch it through Bun:
+1. Update the global install, if you have one:
 
-  ```bash
-  bunx --bun @loureirodev/local-review@beta
-  bun "$(which local-review)"   # the globally installed command
-  ```
+   ```bash
+   npm install -g @loureirodev/local-review@beta
+   ```
 
-- **Agent skill**: copy `.claude/skills/local-review` into your projects again. The new skill falls back to `npx` when `local-review` is not installed.
-- **Disk space**: package managers keep old versions in their caches. To free it:
+2. Update the skill in your projects, so it matches the CLI. If you copied it by hand, delete that copy first:
 
-  ```bash
-  npm cache clean --force   # npm downloads
-  rm -rf ~/.npm/_npx        # copies run with npx
-  bun pm cache rm           # Bun
-  pnpm store prune          # pnpm
-  ```
+   ```bash
+   npx skills add loureirodev/local-review
+   ```
+
+To keep using Bun without Node, launch the CLI through it:
+
+```bash
+bunx --bun @loureirodev/local-review@beta
+bun "$(which local-review)"   # the globally installed command
+```
+
+The server now listens on `127.0.0.1` only. To open the UI from another device, pass `--host 0.0.0.0`; there is no authentication, so use it only on networks you trust.
 
 ## Standalone Usage
 
