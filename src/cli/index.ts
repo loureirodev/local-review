@@ -17,7 +17,7 @@ import {
   isBlocking,
   noReviewResult,
 } from "./review-check";
-import { startServer } from "./server";
+import { isOnLocalhost, startServer } from "./server";
 import { deserializeReview, isLegacyReview } from "./xml-deserializer";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -243,6 +243,12 @@ async function main(): Promise<void> {
 
   if (args.branch !== undefined && args.folder !== undefined) {
     console.error("Error: --branch and --folder are mutually exclusive");
+    process.exit(1);
+  }
+
+  // Vite proxies /api to localhost:3000, which could be another session's server.
+  if (args.devMode && args.host !== undefined && !isOnLocalhost(args.host)) {
+    console.error("Error: with --dev, --host must be reachable at localhost (e.g. 0.0.0.0)");
     process.exit(1);
   }
 

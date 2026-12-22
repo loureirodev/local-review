@@ -81,7 +81,7 @@ Tests sit next to their source as `*.test.ts`.
 ## Architecture
 
 - **Single server process**: `node:http` handles both API routes and static file serving. The handlers are written against the Fetch API (`Request` → `Response`); `node-http.ts` bridges them
-- **Dev proxy**: In dev mode, the CLI server proxies non-API requests to Vite on port 5173. Vite proxies `/api` requests back to the CLI server on port 3000.
+- **Dev proxy**: In dev mode, the CLI server proxies non-API requests to Vite on port 5173. Vite proxies `/api` requests back to the CLI server on `localhost:3000`, so `--dev` rejects a `--host` that localhost does not reach.
 - **No Vite proxy in production**: Built frontend assets are served directly by the CLI server
 - **Zero runtime dependencies**: Vite bundles the UI libraries into `dist/web` and the CLI imports none, so every package is a `devDependency`. Keep it that way: a runtime dependency is downloaded by every `npx` run
 - **API-first design**: Frontend communicates via REST API at `/api/*`
