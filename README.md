@@ -27,10 +27,17 @@ local-review ships an agent skill that automates the import and apply steps. Com
 
 ### Setup
 
-Copy the skill into your project:
+Install the skill in your project with [`skills`](https://github.com/vercel-labs/skills), which detects your agent:
 
 ```bash
-# From a clone of the local-review repo
+npx skills add loureirodev/local-review
+```
+
+Add `-g` to install it for all your projects, and run `npx skills update local-review` to update it.
+
+Or copy it by hand from a clone of this repository:
+
+```bash
 cp -r .claude/skills/local-review <your-project>/.claude/skills/local-review
 ```
 
@@ -39,6 +46,7 @@ Your agent will automatically detect the skill on the next session.
 ### Requirements
 
 - An AI coding agent that supports skills (e.g., [Claude Code](https://claude.ai/code), Cursor, Windsurf)
+- [Node.js](https://nodejs.org) 22 or newer: the skill runs the CLI through `npx` when `local-review` is not installed
 - [`gh` CLI](https://cli.github.com) (GitHub) or [`glab` CLI](https://gitlab.com/gitlab-org/cli) (GitLab), **or** a `GITHUB_TOKEN` / `GITLAB_TOKEN` environment variable
 
 ### Importing PR/MR comments
@@ -103,8 +111,25 @@ The `review.xml` format is documented by the XSD schema bundled with the skill a
 
 ## Installation
 
+Run it without installing:
+
 ```bash
-npm install -g @loureirodev/local-review
+npx @loureirodev/local-review@beta --branch
+```
+
+Keep the `@beta` tag until 1.0.0 is released: this README describes that version.
+
+Other package runners work the same way:
+
+```bash
+pnpm dlx @loureirodev/local-review@beta
+bunx --bun @loureirodev/local-review@beta   # --bun runs it on Bun even without Node
+```
+
+If you use it often, install it globally to get the `local-review` command:
+
+```bash
+npm install -g @loureirodev/local-review@beta
 ```
 
 Also available from GitHub Packages — configure `.npmrc` first:
@@ -115,8 +140,33 @@ Also available from GitHub Packages — configure `.npmrc` first:
 
 ### Requirements
 
-- [Bun](https://bun.sh) runtime (the CLI runs on Bun)
+- [Node.js](https://nodejs.org) 22 or newer. [Bun](https://bun.sh) also runs it, but is not required. Without Node, launch it through Bun (see below)
 - A git repository (not needed for `--folder`)
+
+### Upgrading from 1.0.0-beta.1 or earlier
+
+The CLI now runs on Node 22 or newer and installs no dependencies (about 18 MB in total).
+
+1. Update the global install, if you have one:
+
+   ```bash
+   npm install -g @loureirodev/local-review@beta
+   ```
+
+2. Update the skill in your projects, so it matches the CLI. If you copied it by hand, delete that copy first:
+
+   ```bash
+   npx skills add loureirodev/local-review
+   ```
+
+To keep using Bun without Node, launch the CLI through it:
+
+```bash
+bunx --bun @loureirodev/local-review@beta
+bun "$(which local-review)"   # the globally installed command
+```
+
+The server now listens on `127.0.0.1` only. To open the UI from another device, pass `--host 0.0.0.0`; there is no authentication, so use it only on networks you trust.
 
 ## Standalone Usage
 
@@ -164,6 +214,8 @@ Modes (fixed for the session):
 
 Options:
   --port <port>        Port to listen on (default: random available port)
+  --host <address>     Address to listen on (default: 127.0.0.1). 0.0.0.0 opens it to
+                       the network, without authentication
   --no-open            Don't open the browser automatically
   --output-file <file> Output file for review XML (default: ./review.xml)
   --existing           Load existing review.xml on startup (mode taken from it)

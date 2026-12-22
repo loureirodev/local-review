@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
 // CLI entry point for local-review
 
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -17,7 +17,7 @@ import {
   isBlocking,
   noReviewResult,
 } from "./review-check";
-import { startServer } from "./server";
+import { isOnLocalhost, startServer } from "./server";
 import { deserializeReview, isLegacyReview } from "./xml-deserializer";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -44,6 +44,8 @@ Modes (fixed for the session):
 
 Options:
   --port <port>        Port to listen on (default: random available port)
+  --host <address>     Address to listen on (default: 127.0.0.1). 0.0.0.0 opens it to
+                       the network, without authentication
   --no-open            Don't open the browser automatically
   --output-file <file> Output file for review XML (default: ./review.xml)
   --existing           Load existing review XML on startup (uses --output-file path).
@@ -75,6 +77,7 @@ function printVersion(): void {
 
 function parseArgs(argv: string[]): {
   port: number;
+  host: string | undefined;
   noOpen: boolean;
   outputFile: string;
   loadExisting: boolean;
@@ -90,6 +93,7 @@ function parseArgs(argv: string[]): {
 } {
   const result = {
     port: 0, // 0 = random available port (overridden in dev mode)
+    host: undefined as string | undefined,
     noOpen: false,
     outputFile: "./review.xml",
     loadExisting: false,
@@ -132,6 +136,16 @@ function parseArgs(argv: string[]): {
           process.exit(1);
         }
         break;
+
+      case "--host": {
+        const host = argv[++i];
+        if (!host || host.startsWith("-")) {
+          console.error("Error: --host requires an address");
+          process.exit(1);
+        }
+        result.host = host;
+        break;
+      }
 
       case "--no-open":
         result.noOpen = true;
@@ -232,6 +246,12 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  // Vite proxies /api to localhost:3000, which could be another session's server.
+  if (args.devMode && args.host !== undefined && !isOnLocalhost(args.host)) {
+    console.error("Error: with --dev, --host must be reachable at localhost (e.g. 0.0.0.0)");
+    process.exit(1);
+  }
+
   const review = args.loadExisting ? readReview(reviewPath) : null;
 
   // Checked before anything starts: a review opened on another branch shows
@@ -278,9 +298,10 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  // Start the server (returns the actual bound port)
-  const actualPort = startServer({
+  // Start the server (returns its URL, with the actual bound port)
+  const url = await startServer({
     port: args.port,
+    host: args.host,
     cwd,
     outputFile: args.outputFile,
     loadExisting: args.loadExisting,
@@ -291,7 +312,7 @@ async function main(): Promise<void> {
   });
 
   if (!args.noOpen) {
-    await openBrowser(`http://localhost:${actualPort}`);
+    await openBrowser(url);
   }
 }
 

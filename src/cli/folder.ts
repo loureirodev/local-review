@@ -1,7 +1,7 @@
 // Folder review mode: recursive listing and guarded reads under a root directory
 
 import type { Dirent } from "node:fs";
-import { open, readdir, realpath, stat } from "node:fs/promises";
+import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { FOLDER_FILE_MAX_MB, type FolderTreeResponse } from "../shared/types";
 
@@ -173,7 +173,7 @@ export async function readFolderFile(root: string, relPath: string): Promise<Fol
     if (kind === "binary") return { error: "binary" };
     if (kind === "too-large") return { error: "too-large" };
     // One read serves both the null-byte sniff and the content.
-    const bytes = await Bun.file(target).bytes();
+    const bytes = await readFile(target);
     if (hasNullByte(bytes)) return { error: "binary" };
     return { content: new TextDecoder().decode(bytes) };
   } catch {

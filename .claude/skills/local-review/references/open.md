@@ -34,12 +34,14 @@ Run it in the background; it opens the browser and prints its URL.
 
 ```bash
 # clean session
-local-review --output-file <review-path> [--branch [base] | --folder <path>] [--port <port>]
+local-review --output-file <review-path> [--branch [base] | --folder <path>] [--port <port>] [--host <address>]
 
 # --existing, or a clean start with a walkthrough: no mode flag, the CLI takes it from <source>
-local-review --output-file <review-path> --existing [--no-check] [--port <port>]
+local-review --output-file <review-path> --existing [--no-check] [--port <port>] [--host <address>]
 ```
 
 `--no-check` only when the user chose to continue on another branch; otherwise the CLI re-checks and exits with status 3. In a worktree, run it inside the worktree with the absolute review path.
+
+The server listens on `127.0.0.1` only. Pass `--host` only when the user asks to open the UI from another device (`--host 0.0.0.0`), and tell them that anyone on their network can then read the code and overwrite the review.
 
 Tell the user: the URL, the mode, where exports are saved, the worktree if any, whether comments and a walkthrough were loaded, and `Ctrl+C` to stop.

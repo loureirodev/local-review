@@ -1,5 +1,8 @@
 // Cross-platform browser opener (WSL1/2, macOS, Linux, Windows native)
 
+import { spawn } from "node:child_process";
+import { which } from "./which";
+
 /** Linux opener fallback chain. */
 const LINUX_OPENERS = ["xdg-open", "sensible-browser", "x-www-browser"];
 
@@ -7,11 +10,11 @@ const LINUX_OPENERS = ["xdg-open", "sensible-browser", "x-www-browser"];
  * Find the command to open a URL in the default browser.
  * Returns the command array or null if no opener is available.
  */
-function findOpener(url: string): string[] | null {
+async function findOpener(url: string): Promise<string[] | null> {
   const platform = process.platform;
 
   // WSL (1 & 2): explorer.exe is available via Windows interop
-  if (platform === "linux" && Bun.which("explorer.exe")) {
+  if (platform === "linux" && (await which("explorer.exe"))) {
     return ["explorer.exe", url];
   }
 
@@ -27,13 +30,13 @@ function findOpener(url: string): string[] | null {
   if (platform === "linux") {
     // $BROWSER takes priority (standard convention)
     const browserEnv = process.env.BROWSER;
-    if (browserEnv && Bun.which(browserEnv)) {
+    if (browserEnv && (await which(browserEnv))) {
       return [browserEnv, url];
     }
 
     // Fallback chain
     for (const opener of LINUX_OPENERS) {
-      if (Bun.which(opener)) {
+      if (await which(opener)) {
         return [opener, url];
       }
     }
@@ -44,20 +47,24 @@ function findOpener(url: string): string[] | null {
 
 /** Open a URL in the default browser. */
 export async function openBrowser(url: string): Promise<void> {
-  const cmd = findOpener(url);
+  const cmd = await findOpener(url);
 
   if (!cmd) {
     console.error(`Could not detect a browser opener. Visit ${url} manually.`);
     return;
   }
 
+  const fail = () => console.error(`Could not open browser. Visit ${url} manually.`);
   try {
-    const proc = Bun.spawn(cmd, {
-      stdout: "ignore",
-      stderr: "ignore",
+    const proc = spawn(cmd[0], cmd.slice(1), {
+      // On Windows a detached child gets its own console window.
+      detached: process.platform !== "win32",
+      windowsHide: true,
+      stdio: "ignore",
     });
-    await proc.exited;
+    proc.on("error", fail);
+    proc.unref();
   } catch {
-    console.error(`Could not open browser. Visit ${url} manually.`);
+    fail();
   }
 }
