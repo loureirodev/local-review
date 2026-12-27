@@ -3,6 +3,7 @@ import {
   contentSig,
   fileContents,
   nextVersionMap,
+  reuseFile,
   seedMissingVersions,
   type VersionMap,
 } from "./useCodeViewItems";
@@ -145,5 +146,24 @@ describe("folder file items", () => {
       file: { status: "loaded", content: "# a" },
     });
     expect(pending).not.toBe(loaded);
+  });
+});
+
+describe("reuseFile", () => {
+  test("gives the same object while the content is the same", () => {
+    const given = new Map();
+    const first = reuseFile(given, { name: "a.ts", contents: "x" });
+    expect(reuseFile(given, { name: "a.ts", contents: "x" })).toBe(first);
+    expect(reuseFile(given, { name: "b.ts", contents: "x" })).not.toBe(first);
+  });
+
+  test("new content or language replaces it", () => {
+    const given = new Map();
+    reuseFile(given, { name: "a.md", contents: "", lang: "text" });
+    const loaded = { name: "a.md", contents: "# A" };
+    expect(reuseFile(given, loaded)).toBe(loaded);
+    expect(reuseFile(given, { ...loaded })).toBe(loaded);
+    const plain = { ...loaded, lang: "text" as const };
+    expect(reuseFile(given, plain)).toBe(plain);
   });
 });
