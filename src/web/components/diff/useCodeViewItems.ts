@@ -136,6 +136,18 @@ export function fileContents(name: string, file: FolderFileState | undefined): F
   return { name, contents: file.content };
 }
 
+/** Returns the object already given for a file while its content is the same.
+ *  `@pierre/diffs` keeps the first one it renders, and throws when an update
+ *  (a new comment, say) brings an equal copy. */
+export function reuseFile(given: Map<string, FileContents>, file: FileContents): FileContents {
+  const previous = given.get(file.name);
+  if (previous && previous.contents === file.contents && previous.lang === file.lang) {
+    return previous;
+  }
+  given.set(file.name, file);
+  return file;
+}
+
 /**
  * Maps viewer entries (file diffs, or raw folder files) to CodeView items and
  * owns the per-item `version` signature. Render-affecting state (collapsed,
@@ -183,6 +195,7 @@ export function useCodeViewItems({
   };
 
   const versionRef = useRef<VersionMap>(new Map());
+  const givenFilesRef = useRef(new Map<string, FileContents>());
 
   const computeSig = useCallback((id: string): string => {
     const {
@@ -234,7 +247,7 @@ export function useCodeViewItems({
       return {
         id,
         type: "file",
-        file: { name: id, contents: "", lang: "text" },
+        file: reuseFile(givenFilesRef.current, { name: id, contents: "", lang: "text" }),
         annotations: [
           {
             lineNumber: 0,
@@ -263,7 +276,7 @@ export function useCodeViewItems({
     return {
       id,
       type: "file",
-      file: fileContents(id, entry.file),
+      file: reuseFile(givenFilesRef.current, fileContents(id, entry.file)),
       annotations: annotations as LineAnnotation<CommentAnnotation>[],
       collapsed: isCollapsed(id),
       version,
