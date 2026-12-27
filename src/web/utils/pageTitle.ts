@@ -29,3 +29,10 @@ export function commentsSignature(files: Iterable<FileReviewState>): string {
   }
   return entries.sort().join("\n");
 }
+
+/** Identifies the viewed marks of a review, to tell whether they changed since
+ *  the last export. */
+export function viewedSignature(files: Iterable<FileReviewState>): string {
+  const viewed = [...files].filter((file) => file.viewed).map((file) => file.path);
+  return JSON.stringify(viewed.sort());
+}

@@ -18,11 +18,13 @@ import {
   DISPLAY_SETTINGS_VALIDATORS,
   FOLDER_FILE_MAX_MB,
   isDisplaySettingsKey,
+  REVIEW_PATH_HEADER,
 } from "../shared/types";
 import { patchSettings, readSettings } from "./config";
 import { listFolder, readFolderFile, resolveFolderImage } from "./folder";
 import { getCheckout, getGitDiff, getRepoName, getRepoRoot } from "./git";
 import { declaresBodyOver, toRequest, toWebStream, writeResponse } from "./node-http";
+import { restartCommand } from "./restart-command";
 import { deserializeReview } from "./xml-deserializer";
 import { serializeReview } from "./xml-serializer";
 
@@ -37,6 +39,8 @@ export interface ServerOptions {
   extraArgs: string[];
   devMode: boolean;
   themeOverride?: "light" | "dark";
+  /** How to run the CLI in the restart command; defaults to `local-review`. */
+  program?: string[];
   /** Built web assets; defaults to the `dist/web` next to the CLI. */
   webDistDir?: string;
   /** Largest request body accepted; defaults to `MAX_BODY_BYTES`. */
@@ -78,13 +82,27 @@ function getWebDistDir(): string {
   return fromDist; // Fallback
 }
 
+/** `opts.port` is the bound port here, never 0. */
 async function handleApiRequest(req: Request, url: URL, opts: ServerOptions): Promise<Response> {
   const pathname = url.pathname;
+  const reviewPath = resolve(opts.cwd, opts.outputFile);
 
   // GET /api/session — the launch mode, which decides what the UI fetches next
   if (pathname === "/api/session" && req.method === "GET") {
     const repoCwd = opts.source.type === "folder" ? opts.source.path : opts.cwd;
-    const body: SessionResponse = { source: opts.source, repo: await getRepoName(repoCwd) };
+    const body: SessionResponse = {
+      source: opts.source,
+      repo: await getRepoName(repoCwd),
+      reviewPath,
+      restart: {
+        command: restartCommand({
+          ...opts,
+          program: opts.program ?? ["local-review"],
+          reviewPath,
+        }),
+        cwd: opts.cwd,
+      },
+    };
     return jsonResponse(body);
   }
 
@@ -186,8 +204,7 @@ async function handleApiRequest(req: Request, url: URL, opts: ServerOptions): Pr
       return jsonResponse(null);
     }
     try {
-      const outputPath = resolve(opts.cwd, opts.outputFile);
-      const xml = await readFile(outputPath, "utf8");
+      const xml = await readFile(reviewPath, "utf8");
       return jsonResponse(deserializeReview(xml));
     } catch {
       return jsonResponse(null);
@@ -196,6 +213,16 @@ async function handleApiRequest(req: Request, url: URL, opts: ServerOptions): Pr
 
   // POST /api/review — save review to XML file
   if (pathname === "/api/review" && req.method === "POST") {
+    // The tab may outlive its server, and its port may now be another session's.
+    const target = req.headers.get(REVIEW_PATH_HEADER);
+    if (target !== null && target !== encodeURIComponent(reviewPath)) {
+      return jsonResponse(
+        {
+          error: `This port now serves another review (${reviewPath}). Stop that server and retry to see how to restart this one.`,
+        },
+        409,
+      );
+    }
     try {
       const state = (await req.json()) as ReviewState;
       // Record the revision reviewed, so the skill can check the branch before
@@ -205,10 +232,9 @@ async function handleApiRequest(req: Request, url: URL, opts: ServerOptions): Pr
         Object.assign(state.source, { head: branch, commit });
       }
       const xml = serializeReview(state);
-      const outputPath = resolve(opts.cwd, opts.outputFile);
-      await mkdir(dirname(outputPath), { recursive: true });
-      await writeFile(outputPath, xml);
-      return jsonResponse({ ok: true, path: outputPath });
+      await mkdir(dirname(reviewPath), { recursive: true });
+      await writeFile(reviewPath, xml);
+      return jsonResponse({ ok: true, path: reviewPath });
     } catch (err) {
       return jsonResponse(
         { error: err instanceof Error ? err.message : "Failed to save review" },
@@ -291,6 +317,8 @@ export async function startServer(opts: ServerOptions): Promise<string> {
   const host = opts.host ?? DEFAULT_HOST;
   const maxBodyBytes = opts.maxBodyBytes ?? MAX_BODY_BYTES;
   const webDistDir = opts.webDistDir ?? getWebDistDir();
+  /** The options with the bound port, set once listening. */
+  const running = { ...opts };
 
   async function handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
@@ -298,7 +326,7 @@ export async function startServer(opts: ServerOptions): Promise<string> {
 
     // API routes
     if (pathname.startsWith("/api/")) {
-      return handleApiRequest(req, url, opts);
+      return handleApiRequest(req, url, running);
     }
 
     // In dev mode, proxy to Vite dev server
@@ -380,6 +408,7 @@ export async function startServer(opts: ServerOptions): Promise<string> {
   });
 
   const { port } = server.address() as AddressInfo;
+  running.port = port;
   const url = localUrl(host, port);
   console.error(`local-review server running at ${url}`);
   if (!LOOPBACK_HOSTS.has(host)) {

@@ -184,7 +184,7 @@ ground itself, so both themes stay calibrated. **The tokens always win.**
 | role | stack | used for |
 |---|---|---|
 | `--font-body` | Lexend, system sans | **everything** |
-| `--font-mono` | JetBrains Mono | the diff's code, and nothing else |
+| `--font-mono` | JetBrains Mono | code: the diff's, fenced code in markdown, and a command to paste |
 
 Both come from the Google Fonts CDN, as `openspec-ui` does — this is a local
 developer tool, not a page with a loading budget. Offline, the fallback stacks
@@ -199,6 +199,10 @@ reference in a comment and a timestamp are all *about* the code without being
 code, so they are set in the UI face like everything else. Only line numbers and
 the code itself are mono, and they are mono because column alignment is load
 bearing there and nowhere else.
+
+A command to paste into a shell (the [failure notice](#the-failure-notice)) is
+code too: its quotes and dashes have to be told apart. The folder beside it is
+a path, so it stays in the UI face.
 
 The one place this is enforced rather than chosen is the diff: `--diffs-font-family`
 is mono and `--diffs-header-font-family` is the UI face, both set in
@@ -428,7 +432,7 @@ Comment bodies and the folder preview render as GFM (`react-markdown` +
 `remark-gfm`), styled by `.md-body` in `index.css` on the role tokens — no
 GitHub stylesheet. Two densities: `--compact` (13px, tight margins) for
 comments, `--normal` (14px) for the file preview. Inline and fenced code are
-*code*, so they are the one place mono appears outside the diff; links are
+*code*, so they are mono outside the diff too; links are
 `--accent`, since they are interactive; headings are the UI face at weight 600,
 not a display face. The rules are `@scope`d and stop at `.md-block-comments`,
 because comment cards sit inside the preview and must not inherit its density.
@@ -505,6 +509,26 @@ Below `md` (phones):
   instead of offering the switch. `DiffViewer` is the one place that decides
   the layout in effect; `useNarrowScreen()` is the one JS reading of the `md`
   breakpoint.
+
+### The failure notice
+
+A failed export, or a failed switch between Unstaged and Staged, shows a strip between the toolbar and the diff, across the full
+width: `bg-panel` with a `--hair` rule below, like a third row of the toolbar.
+It pushes the review down instead of covering it, because the message is that
+the review is still there. So it is not a dialog, and not a toast, which would
+leave while the work is still at risk. It has no dismiss button: it goes when the
+request succeeds (an export also clears a failed switch). There is only one
+strip: with both failures it shows the export's, where the work is at stake. The
+full-screen error is only for when no view has loaded yet, so there is no review to keep.
+
+- 12px. The first line is `--text`, with only what failed ("Couldn't export.",
+  "Couldn't load Staged.") in `--danger`
+  at weight 500; the explanation under it is `--muted`. No red fill: the strip
+  can stay for a while, next to a diff that already uses red.
+- The restart command sits in a `bg-track rounded-md` well in mono. It wraps
+  instead of scrolling, and one click selects it whole.
+- **Retry export** (**Retry** for a switch) is a neutral `Button` at the right end; below `sm`, under the
+  text.
 
 ## Sidebar
 
@@ -721,7 +745,7 @@ Every point where this system deliberately differs from `openspec-ui`:
 | filled surfaces | one only (the scenario block); no cards | **a documented floating-surface rule** | this app has four surfaces that genuinely float over arbitrary content. Pretending otherwise would mean four undocumented exceptions instead of one rule. |
 | shadows | exactly one (the tooltip) | **four, enumerated above** | same principle — a closed set with reasons, not an elevation scale. |
 | icon render size | 20px | **20px, plus 14px inline** | this app sets icons inside 11–12px metadata far more often. |
-| mono usage | code only | **code only** | converged: mono means "this is the code under review", nothing else. |
+| mono usage | code only | **code only** | converged: mono means code, never metadata about it. |
 | theme persistence | not persisted | **persisted in a config file** | `openspec-ui` hit the same `localStorage` dead end and stopped there. This app has a server process with disk access. |
 
 Everything not in that table is shared on purpose: the neutral ramp, the state

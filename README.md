@@ -22,6 +22,7 @@ local-review ships an agent skill that automates the import and apply steps. Com
 | `/local-review import <URL>` | Fetch comments from a GitHub PR or GitLab MR and write `review.xml` |
 | `/local-review apply` | Read `review.xml` and apply suggestions / instructions to the working tree |
 | `/local-review open` | Launch the review UI in the browser (`--existing` checks the review's branch first) |
+| `/local-review reopen` | Bring back a review UI whose server stopped, without losing what you had not exported |
 | `/local-review walkthrough` | Write the change's intent, risk and reading steps into `review.xml` (`--branch [base]`) |
 | `/local-review help` | Show all available options |
 
@@ -203,6 +204,14 @@ With `--existing`, the CLI checks the review against your checkout before starti
 `local-review check` runs the same comparison and exits `0` (ok), `3` (blocked) or `1` (no review file).
 
 In folder mode binaries and files over 1 MB are left out of the listing, and `.gitignore` is not applied.
+
+### Exporting
+
+Comments and viewed marks live in the browser tab until you press **Export**, which writes them to `review.xml`. That includes the files not on screen, such as those of the other pending view.
+
+If an export fails, the review stays on screen under a notice: "Couldn't export. Your changes are still in this tab: don't reload it." When the server has stopped, the notice also shows the command that restarts it on the same port and the folder to run it from. Run it, then press **Retry export**. Switching between Unstaged and Staged with the server stopped shows the same notice, with **Retry**, and keeps the view you had. With the agent skill, `/local-review reopen` restarts it for you.
+
+The browser asks for confirmation before you close or reload a tab with unexported comments or viewed marks, or with a comment half written.
 
 ### CLI Options
 

@@ -7,6 +7,8 @@ const SIDEBAR_WIDTH = "w-sidebar max-md:max-w-[85vw]";
 interface LayoutProps {
   sidebar: ReactNode;
   toolbar: ReactNode;
+  /** A full-width strip under the toolbar, for a problem that needs action. */
+  notice?: ReactNode;
   sidebarCollapsed: boolean;
   onCollapseSidebar: () => void;
   children: ReactNode;
@@ -15,6 +17,7 @@ interface LayoutProps {
 export default function Layout({
   sidebar,
   toolbar,
+  notice,
   sidebarCollapsed,
   onCollapseSidebar,
   children,
@@ -22,6 +25,7 @@ export default function Layout({
   return (
     <div className="flex flex-col h-screen bg-bg">
       {toolbar}
+      {notice}
       <div className="relative flex flex-1 overflow-hidden">
         {/* Phones only: a tap beside the overlaid sidebar closes it. Out of the
             tab order: the toolbar toggle and Ctrl+B are the keyboard way. */}

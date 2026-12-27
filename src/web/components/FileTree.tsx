@@ -111,6 +111,13 @@ const UNSAFE_CSS = `
   }
 `;
 
+/** The tree's shadow root, there as soon as its element is in the page. The
+ *  model only knows its container after a second render, too late for the
+ *  effects of the first one. */
+function shadowRootOf(host: HTMLElement | null): ShadowRoot | null {
+  return host?.querySelector("file-tree-container")?.shadowRoot ?? null;
+}
+
 export default function FileTree({
   files,
   reviewFiles,
@@ -118,6 +125,7 @@ export default function FileTree({
   onSelectFile,
   search,
 }: FileTreeProps) {
+  const hostRef = useRef<HTMLDivElement>(null);
   const reviewFilesRef = useRef(reviewFiles);
   reviewFilesRef.current = reviewFiles;
   // Read by the selection listener, which the tree keeps from the first render.
@@ -183,8 +191,7 @@ export default function FileTree({
 
   // Sync viewed state via a custom style element injected into the shadow root.
   useEffect(() => {
-    const container = model.getFileTreeContainer();
-    const shadowRoot = container?.shadowRoot;
+    const shadowRoot = shadowRootOf(hostRef.current);
     if (!shadowRoot) return;
 
     const rules = viewedFiles.map((path) => {
@@ -199,27 +206,30 @@ export default function FileTree({
       shadowRoot.appendChild(style);
     }
     style.textContent = rules.join("\n");
-  }, [viewedFiles, model]);
+  }, [viewedFiles]);
 
   // Stamp title=<full-path> on every row button so truncated names show a tooltip.
-  // Uses a MutationObserver because the tree is virtualized (rows appear on scroll).
+  // Uses a MutationObserver because the tree is virtualized (rows appear on scroll,
+  // and are reused for other paths).
   useEffect(() => {
-    const container = model.getFileTreeContainer();
-    const shadowRoot = container?.shadowRoot;
+    const shadowRoot = shadowRootOf(hostRef.current);
     if (!shadowRoot) return;
 
     const stamp = () => {
-      for (const btn of shadowRoot.querySelectorAll<HTMLElement>(
-        "button[data-item-path]:not([title])",
-      )) {
-        btn.title = btn.dataset.itemPath ?? "";
+      for (const btn of shadowRoot.querySelectorAll<HTMLElement>("button[data-item-path]")) {
+        const path = btn.dataset.itemPath ?? "";
+        if (btn.title !== path) btn.title = path;
       }
     };
     stamp();
     const observer = new MutationObserver(stamp);
-    observer.observe(shadowRoot, { childList: true, subtree: true });
+    observer.observe(shadowRoot, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["data-item-path"],
+    });
     return () => observer.disconnect();
-  }, [model]);
+  }, []);
 
   // Reflect selectedFile → tree highlight. Depends on selectedFile ONLY: it must
   // NOT run on raw selection changes from a user click (the click sets the
@@ -233,5 +243,9 @@ export default function FileTree({
     model.setSearch(search || null);
   }, [search, model]);
 
-  return <PierreFileTree model={model} style={TREE_STYLE_BASE} />;
+  return (
+    <div ref={hostRef} className="contents">
+      <PierreFileTree model={model} style={TREE_STYLE_BASE} />
+    </div>
+  );
 }

@@ -99,6 +99,22 @@ export interface SessionResponse {
   /** Main repository's name, shared by all its worktrees. Absent outside a
    *  repository (folder mode only). */
   repo?: string;
+  /** Absolute path of the review file. Sent back with each export, so that
+   *  another session on the same port refuses it. */
+  reviewPath: string;
+  /** Kept by the tab for when the server is gone. */
+  restart: RestartInfo;
+}
+
+/** Header with the URI-encoded `reviewPath` an export is meant for. */
+export const REVIEW_PATH_HEADER = "X-Review-Path";
+
+/** How to start this server again on the same port. */
+export interface RestartInfo {
+  command: string;
+  /** Folder to run it from. Apart from the command, as `cd … &&` does not work
+   *  in every shell. */
+  cwd: string;
 }
 
 /** Folder mode's per-file cap: larger files are left out of the listing. */
