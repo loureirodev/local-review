@@ -1,5 +1,11 @@
 import { type FileDiffMetadata, parsePatchFiles } from "@pierre/diffs";
-import type { FolderTreeResponse, LaunchSource, ReviewState } from "@shared/types";
+import type {
+  FileReviewState,
+  FolderTreeResponse,
+  LaunchSource,
+  ReviewState,
+  SessionResponse,
+} from "@shared/types";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Button } from "./components/Button";
 import CommentsList from "./components/comments/CommentsList";
@@ -16,6 +22,7 @@ import DiffViewer, {
 } from "./components/DiffViewer";
 import type { FolderFileState } from "./components/diff/diffParsing";
 import ErrorBoundary from "./components/ErrorBoundary";
+import FailureNotice from "./components/FailureNotice";
 import FileTree, { type FileInfo } from "./components/FileTree";
 import Layout from "./components/Layout";
 import ShortcutsDialog from "./components/ShortcutsDialog";
@@ -34,12 +41,16 @@ import {
   fetchSession,
   HttpError,
   submitReview,
+  toRequestFailure,
 } from "./hooks/api";
+import { useMountEffect } from "./hooks/useMountEffect";
 import { isNarrowScreen } from "./hooks/useNarrowScreen";
 import { SettingsProvider } from "./hooks/useSettings";
 import { useGlobalShortcuts } from "./shortcuts/useGlobalShortcuts";
+import { asyncReducer, INITIAL_ASYNC_STATE, type LoadFailure } from "./utils/asyncState";
+import { hasDrafts } from "./utils/drafts";
 import { createLoadQueue, type LoadOutcome } from "./utils/loadQueue";
-import { commentsSignature, pageTitle } from "./utils/pageTitle";
+import { commentsSignature, pageTitle, viewedSignature } from "./utils/pageTitle";
 import { compareByTreeOrder } from "./utils/treeOrder";
 import {
   ALL_FILES,
@@ -55,18 +66,53 @@ import {
   type WalkthroughFocus,
 } from "./utils/walkthrough";
 
-/** What was fetched for the launch mode: a patch, or a folder listing. */
+/** What was fetched for the launch mode: a diff, or a folder listing. */
 type ViewState =
-  | { kind: "diff"; patch: string; branch: string }
-  | ({ kind: "folder" } & FolderTreeResponse);
+  | {
+      kind: "diff";
+      staged: boolean;
+      branch: string;
+      files: FileInfo[];
+      fileDiffs: FileDiffMetadata[];
+    }
+  | { kind: "folder"; files: FileInfo[]; skipped: FolderTreeResponse["skipped"] };
 
 const EMPTY_FILES: FileInfo[] = [];
 const EMPTY_FILE_DIFFS: FileDiffMetadata[] = [];
 
+function parseDiff(patch: string): FileDiffMetadata[] {
+  if (!patch) return [];
+  try {
+    return parsePatchFiles(patch)
+      .flatMap((p) => p.files)
+      .sort((a, b) => compareByTreeOrder(a.name, b.name));
+  } catch {
+    return [];
+  }
+}
+
+function fileType(type: FileDiffMetadata["type"]): FileInfo["type"] {
+  if (type === "rename-pure") return "renamed";
+  if (type === "rename-changed") return "renamed-changed";
+  return type as FileInfo["type"];
+}
+
+async function fetchDiffView(staged: boolean): Promise<ViewState> {
+  const { patch, info } = await fetchDiff(staged);
+  const fileDiffs = parseDiff(patch);
+  const files = fileDiffs.map((f) => ({ name: f.name, type: fileType(f.type) }));
+  return { kind: "diff", staged, branch: info.branch, files, fileDiffs };
+}
+
+async function fetchFolderView(): Promise<ViewState> {
+  const { paths, skipped } = await fetchFolderTree();
+  const files = paths.map((name) => ({ name })).sort((a, b) => compareByTreeOrder(a.name, b.name));
+  return { kind: "folder", files, skipped };
+}
+
 /** Fixed once the app has loaded. */
-interface Session {
+interface Session extends Omit<SessionResponse, "source"> {
   launch: LaunchSource;
-  repo?: string;
   /** A saved review was loaded (`--existing`): its source is the one exported. */
   reviewLoaded: boolean;
 }
@@ -76,44 +122,26 @@ function viewSource(launch: LaunchSource, staged: boolean): LaunchSource {
   return launch.type === "pending" ? { ...launch, staged } : launch;
 }
 
+function loadFailureTitle({ staged }: LoadFailure): string {
+  if (staged === null) return "Couldn't load the review.";
+  return `Couldn't load ${staged ? "Staged" : "Unstaged"}.`;
+}
+
+/** What review.xml holds, to compare the review in the tab against. */
+function signaturesOf(files: FileReviewState[]) {
+  return { comments: commentsSignature(files), viewed: viewedSignature(files) };
+}
+
 /** Folder files fetched at once; "expand all" on a big folder queues the rest. */
 const MAX_FILE_FETCHES = 4;
 
 /** Missing, oversized or binary: asking again gives the same answer. */
 const PERMANENT_FILE_ERRORS = new Set([404, 413, 415]);
 
-interface AsyncState {
-  loading: boolean;
-  error: string | null;
-  exporting: boolean;
-}
-
-type AsyncAction =
-  | { type: "LOAD_START" }
-  | { type: "LOAD_SUCCESS" }
-  | { type: "LOAD_ERROR"; error: string }
-  | { type: "EXPORT_START" }
-  | { type: "EXPORT_END" };
-
-function asyncReducer(state: AsyncState, action: AsyncAction): AsyncState {
-  switch (action.type) {
-    case "LOAD_START":
-      return { ...state, loading: true, error: null };
-    case "LOAD_SUCCESS":
-      return { ...state, loading: false };
-    case "LOAD_ERROR":
-      return { ...state, loading: false, error: action.error };
-    case "EXPORT_START":
-      return { ...state, exporting: true };
-    case "EXPORT_END":
-      return { ...state, exporting: false };
-  }
-}
-
 function AppContent() {
   const [session, setSession] = useState<Session | null>(null);
   const [view, setView] = useState<ViewState | null>(null);
-  const [staged, setStaged] = useState(false);
+  const shownStaged = view?.kind === "diff" && view.staged;
   const [folderFiles, setFolderFiles] = useState<Record<string, FolderFileState>>({});
   // Contents are cached for the session. A transient failure is shown but
   // forgotten, so selecting the file again retries it.
@@ -134,8 +162,8 @@ function AppContent() {
   // quickly must not leave an older response on screen.
   const loadIdRef = useRef(0);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  /** Comments as last loaded from or exported to review.xml. */
-  const [exportedComments, setExportedComments] = useState("");
+  /** The review as last loaded from or exported to review.xml. */
+  const [exported, setExported] = useState(() => signaturesOf([]));
   const [navigationTarget, setNavigationTarget] = useState<NavigationTarget | null>(null);
   // Phones start on the diff: the sidebar would cover it.
   const [sidebarCollapsed, setSidebarCollapsed] = useState(isNarrowScreen);
@@ -156,44 +184,12 @@ function AppContent() {
   const [currentCommentId, setCurrentCommentId] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const [async, dispatchAsync] = useReducer(asyncReducer, {
-    loading: true,
-    error: null,
-    exporting: false,
-  });
+  const [async, dispatchAsync] = useReducer(asyncReducer, INITIAL_ASYNC_STATE);
 
-  const { state, dispatch, addComment, deleteComment, updateComment } = useReview();
+  const { state, shownFiles, dispatch, addComment, deleteComment, updateComment } = useReview();
 
-  const fileDiffs = useMemo(() => {
-    if (view?.kind !== "diff" || !view.patch) return EMPTY_FILE_DIFFS;
-    try {
-      return parsePatchFiles(view.patch)
-        .flatMap((p) => p.files)
-        .sort((a, b) => compareByTreeOrder(a.name, b.name));
-    } catch {
-      return EMPTY_FILE_DIFFS;
-    }
-  }, [view]);
-
-  const files: FileInfo[] = useMemo(() => {
-    if (view?.kind === "folder") {
-      return view.paths
-        .map((name) => ({ name }))
-        .sort((a, b) => compareByTreeOrder(a.name, b.name));
-    }
-    return fileDiffs.length === 0
-      ? EMPTY_FILES
-      : fileDiffs.map((f) => ({
-          name: f.name,
-          type:
-            f.type === "rename-pure" || f.type === "rename-changed"
-              ? f.type === "rename-pure"
-                ? ("renamed" as const)
-                : ("renamed-changed" as const)
-              : (f.type as FileInfo["type"]),
-        }));
-  }, [view, fileDiffs]);
-
+  const files = view?.files ?? EMPTY_FILES;
+  const fileDiffs = view?.kind === "diff" ? view.fileDiffs : EMPTY_FILE_DIFFS;
   const filePaths = useMemo(() => files.map((f) => f.name), [files]);
 
   // Checked against the diff: steps hold only its files. None in folder mode.
@@ -223,44 +219,46 @@ function AppContent() {
         : { kind: "diff", fileDiffs: new Map(fileDiffs.map((f) => [f.name, f])) },
     [view, fileDiffs, folderFiles],
   );
-  const comments = useCommentIndex(state.files, commentSource, queries.comments, commentOrder);
+  const comments = useCommentIndex(shownFiles, commentSource, queries.comments, commentOrder);
 
   const reviewedCount = useMemo(
-    () => Object.values(state.files).filter((f) => f.viewed).length,
-    [state.files],
+    () => Object.values(shownFiles).filter((f) => f.viewed).length,
+    [shownFiles],
   );
 
-  /** Fetches what the launch mode shows; the staged toggle and Retry rerun it. */
-  const loadView = useCallback(async (launch: LaunchSource, showStaged: boolean) => {
-    const loadId = ++loadIdRef.current;
-    const isStale = () => loadId !== loadIdRef.current;
-    dispatchAsync({ type: "LOAD_START" });
-    try {
-      if (launch.type === "folder") {
-        const tree = await fetchFolderTree();
+  /** Fetches what the launch mode shows; the staged toggle and Retry rerun it.
+   *  Until it succeeds, the view on screen stays. */
+  const loadView = useCallback(
+    async (launch: LaunchSource, staged: boolean) => {
+      const loadId = ++loadIdRef.current;
+      const isStale = () => loadId !== loadIdRef.current;
+      dispatchAsync({ type: "LOAD_START", staged: launch.type === "pending" ? staged : null });
+      try {
+        const next =
+          launch.type === "folder" ? await fetchFolderView() : await fetchDiffView(staged);
         if (isStale()) return;
-        setView({ kind: "folder", ...tree });
-      } else {
-        const data = await fetchDiff(showStaged);
+        const paths = next.files.map((f) => f.name);
+        // Together, so that no render pairs the new view with the old files.
+        setView(next);
+        dispatch({ type: "SHOW_FILES", filePaths: paths });
+        setSelectedFile((current) =>
+          current && paths.includes(current) ? current : (paths[0] ?? null),
+        );
+        dispatchAsync({ type: "LOAD_SUCCESS" });
+      } catch (err) {
         if (isStale()) return;
-        setView({ kind: "diff", patch: data.patch, branch: data.info.branch });
+        dispatchAsync({ type: "LOAD_ERROR", error: toRequestFailure(err, "Failed to load diff") });
       }
-      dispatchAsync({ type: "LOAD_SUCCESS" });
-    } catch (err) {
-      if (isStale()) return;
-      dispatchAsync({
-        type: "LOAD_ERROR",
-        error: err instanceof Error ? err.message : "Failed to load diff",
-      });
-    }
-  }, []);
+    },
+    [dispatch],
+  );
 
   /** Runs once: the launch mode and the saved review. Re-reading the review
    *  later would replace the comments made since with the file's contents. */
   const init = useCallback(async () => {
-    dispatchAsync({ type: "LOAD_START" });
+    dispatchAsync({ type: "LOAD_START", staged: null });
     try {
-      const [{ source: launch, repo }, savedReview] = await Promise.all([
+      const [{ source: launch, ...server }, savedReview] = await Promise.all([
         fetchSession(),
         fetchReview(),
       ]);
@@ -271,51 +269,45 @@ function AppContent() {
       );
       // Opens on the pending view the CLI launched with (the saved review's,
       // with --existing).
-      const initialStaged = launch.type === "pending" && launch.staged;
-      setStaged(initialStaged);
-      setSession({ launch, repo, reviewLoaded: savedReview !== null });
+      setSession({ ...server, launch, reviewLoaded: savedReview !== null });
       if (savedReview?.walkthrough && launch.type !== "folder") {
         setSidebarView("walkthrough");
         setFollowWalkthrough(true);
       }
-      if (savedReview) setExportedComments(commentsSignature(savedReview.files));
-      await loadView(launch, initialStaged);
+      if (savedReview) setExported(signaturesOf(savedReview.files));
+      await loadView(launch, launch.type === "pending" && launch.staged);
     } catch (err) {
-      dispatchAsync({
-        type: "LOAD_ERROR",
-        error: err instanceof Error ? err.message : "Failed to load diff",
-      });
+      dispatchAsync({ type: "LOAD_ERROR", error: toRequestFailure(err, "Failed to load diff") });
     }
   }, [dispatch, loadView]);
-
-  useEffect(() => {
-    if (files.length > 0) {
-      dispatch({
-        type: "INIT_FILES",
-        filePaths: files.map((f) => f.name),
-      });
-      // Auto-select first file if none selected
-      if (!selectedFile || !files.find((f) => f.name === selectedFile)) {
-        setSelectedFile(files[0]?.name ?? null);
-      }
-    }
-  }, [files, dispatch, selectedFile]);
 
   useEffect(() => {
     init();
   }, [init]);
 
-  const unsaved = useMemo(
-    () => commentsSignature(Object.values(state.files)) !== exportedComments,
-    [state.files, exportedComments],
-  );
+  const current = useMemo(() => signaturesOf(Object.values(state.allFiles)), [state.allFiles]);
+  /** Comments only: the title does not flag viewed marks. */
+  const unsaved = current.comments !== exported.comments;
+  const pendingRef = useRef(false);
+  pendingRef.current = unsaved || current.viewed !== exported.viewed;
+  useMountEffect(() => {
+    const confirmLeave = (event: BeforeUnloadEvent) => {
+      if (pendingRef.current || hasDrafts()) event.preventDefault();
+    };
+    window.addEventListener("beforeunload", confirmLeave);
+    return () => window.removeEventListener("beforeunload", confirmLeave);
+  });
+
   const handleStagedChange = useCallback(
-    (nextStaged: boolean) => {
-      setStaged(nextStaged);
-      if (session) loadView(session.launch, nextStaged);
+    (staged: boolean) => {
+      if (session) loadView(session.launch, staged);
     },
     [session, loadView],
   );
+  const retryLoad = () => {
+    if (session) loadView(session.launch, async.loadError?.staged ?? shownStaged);
+    else init();
+  };
 
   const handleLoadFile = useCallback(
     (path: string, priority?: boolean) => fileQueue.request(path, priority),
@@ -334,24 +326,24 @@ function AppContent() {
         source:
           session.reviewLoaded && state.source
             ? state.source.type === "pending" && session.launch.type === "pending"
-              ? { ...state.source, staged }
+              ? { ...state.source, staged: shownStaged }
               : state.source
-            : viewSource(session.launch, staged),
+            : viewSource(session.launch, shownStaged),
         ...(state.walkthrough && { walkthrough: state.walkthrough }),
-        files: Object.values(state.files),
+        files: Object.values(state.allFiles),
       };
-      const result = await submitReview(reviewState);
-      setExportedComments(commentsSignature(reviewState.files));
+      const result = await submitReview(reviewState, session.reviewPath);
+      // What was sent: a comment made meanwhile is still pending.
+      setExported(signaturesOf(reviewState.files));
+      dispatchAsync({ type: "EXPORT_SUCCESS" });
       alert(`Review exported to: ${result.path}`);
     } catch (err) {
       dispatchAsync({
-        type: "LOAD_ERROR",
-        error: err instanceof Error ? err.message : "Failed to export review",
+        type: "EXPORT_ERROR",
+        error: toRequestFailure(err, "Failed to export review"),
       });
-    } finally {
-      dispatchAsync({ type: "EXPORT_END" });
     }
-  }, [state, session, staged]);
+  }, [state, session, shownStaged]);
 
   const viewerContent = useMemo<ViewerContent>(
     () =>
@@ -407,7 +399,7 @@ function AppContent() {
 
   const stepProgress =
     focusedPaths && (focus.kind === "step" || focus.kind === "other")
-      ? progressOf(focusedPaths, state.files)
+      ? progressOf(focusedPaths, shownFiles)
       : null;
   const setStepViewed = useCallback(
     (viewed: boolean) => {
@@ -495,25 +487,23 @@ function AppContent() {
     },
   });
 
-  if (async.error) {
-    return (
-      <div className="flex items-center justify-center h-screen bg-bg">
-        <div className="text-center max-w-md">
-          <p className="text-danger text-sm font-medium">Error</p>
-          <p className="text-muted text-xs mt-2">{async.error}</p>
-          <div className="mt-4">
-            <Button onClick={() => (session ? loadView(session.launch, staged) : init())}>
-              Retry
-            </Button>
+  // Full-screen states only while there is nothing to show yet: on a reload the
+  // UI stays mounted so the reader keeps their scroll position, and a failure is
+  // a notice.
+  if (!session || !view) {
+    if (async.loadError && !async.loading) {
+      return (
+        <div className="flex items-center justify-center h-screen bg-bg">
+          <div className="text-center max-w-md">
+            <p className="text-danger text-sm font-medium">Error</p>
+            <p className="text-muted text-xs mt-2">{async.loadError.message}</p>
+            <div className="mt-4">
+              <Button onClick={retryLoad}>Retry</Button>
+            </div>
           </div>
         </div>
-      </div>
-    );
-  }
-
-  // Full-screen loader only while there is nothing to show yet: on a reload the
-  // UI stays mounted so the reader keeps their scroll position.
-  if (!session || !view) {
+      );
+    }
     return (
       <div className="flex items-center justify-center h-screen bg-bg">
         <div className="flex flex-col items-center gap-3">
@@ -527,7 +517,7 @@ function AppContent() {
   return (
     <CollapseProvider
       filePaths={filePaths}
-      reviewFiles={state.files}
+      reviewFiles={shownFiles}
       collapsedByDefault={session.launch.type === "folder"}
     >
       {/* Rendered before index.html's <title>, which stands until the first load. */}
@@ -539,7 +529,7 @@ function AppContent() {
         onCollapseSidebar={collapseSidebar}
         toolbar={
           <Toolbar
-            source={viewSource(session.launch, staged)}
+            source={viewSource(session.launch, async.requestedStaged ?? shownStaged)}
             branch={view.kind === "diff" ? view.branch : ""}
             sidebarCollapsed={sidebarCollapsed}
             reviewedCount={reviewedCount}
@@ -549,6 +539,27 @@ function AppContent() {
             onExportReview={handleExportReview}
             exporting={async.exporting}
           />
+        }
+        notice={
+          async.exportError ? (
+            <FailureNotice
+              title="Couldn't export."
+              error={async.exportError}
+              restart={session.restart}
+              retryLabel={async.exporting ? "Exporting..." : "Retry export"}
+              retrying={async.exporting}
+              onRetry={handleExportReview}
+            />
+          ) : async.loadError ? (
+            <FailureNotice
+              title={loadFailureTitle(async.loadError)}
+              error={async.loadError}
+              restart={session.restart}
+              retryLabel={async.loading ? "Loading..." : "Retry"}
+              retrying={async.loading}
+              onRetry={retryLoad}
+            />
+          ) : null
         }
         sidebar={
           <div className="flex flex-col h-full">
@@ -568,7 +579,7 @@ function AppContent() {
             >
               <FileTree
                 files={files}
-                reviewFiles={state.files}
+                reviewFiles={shownFiles}
                 selectedFile={selectedFile}
                 onSelectFile={handleSelectFile}
                 search={queries.files}
@@ -595,7 +606,7 @@ function AppContent() {
                 <WalkthroughList
                   walkthrough={walkthrough}
                   focus={focus}
-                  reviewFiles={state.files}
+                  reviewFiles={shownFiles}
                   query={queries.walkthrough}
                   onSelect={handleSelectFocus}
                 />
@@ -615,10 +626,10 @@ function AppContent() {
             <ErrorBoundary>
               <DiffViewer
                 content={viewerContent}
-                diffKey={view.kind === "diff" ? `${staged}:${view.branch}` : "folder"}
+                diffKey={view.kind === "diff" ? `${view.staged}:${view.branch}` : "folder"}
                 navigationTarget={navigationTarget}
                 focus={diffFocus}
-                reviewFiles={state.files}
+                reviewFiles={shownFiles}
                 onNavigationHandled={handleNavigationHandled}
                 onAddComment={addComment}
                 onDeleteComment={deleteComment}

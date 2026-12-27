@@ -1,5 +1,6 @@
 import type { ReviewComment } from "@shared/types";
 import { type ReactNode, useCallback, useState } from "react";
+import { useDraft } from "../utils/drafts";
 import { CommentCard, CommentFormFooter } from "./CommentCard";
 import { MarkdownEditor } from "./markdown/MarkdownEditor";
 
@@ -26,6 +27,7 @@ export default function CommentInput({
   onCancel,
 }: CommentInputProps) {
   const [body, setBody] = useState("");
+  useDraft(body.trim().length > 0);
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
 
   const handleSubmit = useCallback(() => {

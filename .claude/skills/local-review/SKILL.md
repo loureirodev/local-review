@@ -1,6 +1,6 @@
 ---
 name: local-review
-description: Reviews in the local-review UI and its review.xml file. Use when the user wants to see changes in the review UI, act on the comments of a review.xml, bring a GitHub PR, GitLab MR or another agent's review into the UI, or get a reading order for a change before reviewing it.
+description: Reviews in the local-review UI and its review.xml file. Use when the user wants to see changes in the review UI, act on the comments of a review.xml, bring a GitHub PR, GitLab MR or another agent's review into the UI, get a reading order for a change before reviewing it, or bring back a review UI that stopped or fails to export.
 ---
 
 # local-review
@@ -12,6 +12,7 @@ Every action reads or writes one **review file**: `--output` / `--input`, defaul
 | `apply` | Implements the review's comments in the working tree | `--input`, `--file`, `--id` | [apply.md](references/apply.md) |
 | `import <URL\|file>` | Writes a review from a PR, an MR or an agent review; offers a walkthrough | `--output`, `--last-comment`, `--include-resolved`, `--[no-]walkthrough` | [import.md](references/import.md) |
 | `open` | Launches the UI; offers a walkthrough when the review lacks one | `--existing`, `--branch [base]`, `--folder <path>`, `--port`, `--host`, `--input` | [open.md](references/open.md) |
+| `reopen` | Brings back a UI whose server stopped, with the changes not exported yet | `--port` | [reopen.md](references/reopen.md) |
 | `walkthrough` | Writes the reading order into the review, keeping its comments | `--branch [base]`, `--output` | [walkthrough.md](references/walkthrough.md) |
 
 With `help` or no action, describe this table.

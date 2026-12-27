@@ -1,5 +1,6 @@
 import type { DiffSource, ReviewComment } from "@shared/types";
 import { memo, useCallback, useState } from "react";
+import { useDraft } from "../utils/drafts";
 import { IconButton } from "./Button";
 import { CommentCard, CommentFormFooter } from "./CommentCard";
 import { CloseIcon, ICON_SIZE_INLINE, PencilIcon } from "./icons";
@@ -26,6 +27,7 @@ const CommentDisplay = memo(function CommentDisplay({
   const [editing, setEditing] = useState(false);
   const [editBody, setEditBody] = useState(comment.body);
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+  useDraft(editing && editBody !== comment.body);
   const canSave = editBody.trim().length > 0 && editBody !== comment.body;
 
   const handleSave = useCallback(() => {

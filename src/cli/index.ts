@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { LaunchSource, ReviewState } from "../shared/types";
 import { findWorktree, getBaseBranch, getCheckout, hasPendingChanges, isGitRepo } from "./git";
 import { openBrowser } from "./open-browser";
+import { restartProgram } from "./restart-command";
 import {
   type CheckResult,
   checkRevision,
@@ -309,6 +310,10 @@ async function main(): Promise<void> {
     extraArgs: args.extraArgs,
     devMode: args.devMode,
     themeOverride: args.theme,
+    program: await restartProgram(
+      version === "unknown" ? undefined : version,
+      fileURLToPath(import.meta.url),
+    ),
   });
 
   if (!args.noOpen) {

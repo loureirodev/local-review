@@ -8,6 +8,8 @@ import type {
   SessionResponse,
   SettingsResponse,
 } from "@shared/types";
+import { REVIEW_PATH_HEADER } from "@shared/types";
+import type { RequestFailure } from "../utils/asyncState";
 
 const BASE = "";
 
@@ -21,8 +23,24 @@ export class HttpError extends Error {
   }
 }
 
+/** No response at all: the server is stopped or out of reach. */
+export class UnreachableError extends Error {}
+
+/** What the failure notice shows for a caught error. */
+export function toRequestFailure(err: unknown, fallback: string): RequestFailure {
+  return {
+    message: err instanceof Error ? err.message : fallback,
+    unreachable: err instanceof UnreachableError,
+  };
+}
+
 async function request(url: string, init?: RequestInit): Promise<Response> {
-  const res = await fetch(`${BASE}${url}`, init);
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${url}`, init);
+  } catch (err) {
+    throw new UnreachableError(err instanceof Error ? err.message : "Failed to fetch");
+  }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new HttpError(body.error ?? `Request failed: ${res.status}`, res.status);
@@ -58,10 +76,15 @@ export function fetchReview(): Promise<ReviewState | null> {
   return api("/api/review");
 }
 
-export function submitReview(state: ReviewState): Promise<{ path: string }> {
+/** Rejects with an `UnreachableError` when the server did not answer, and with
+ *  any other error when it did. */
+export function submitReview(state: ReviewState, reviewPath: string): Promise<{ path: string }> {
   return api("/api/review", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      [REVIEW_PATH_HEADER]: encodeURIComponent(reviewPath),
+    },
     body: JSON.stringify(state),
   });
 }

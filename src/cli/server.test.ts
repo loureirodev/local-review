@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { REVIEW_PATH_HEADER } from "../shared/types";
 import { localUrl, startServer } from "./server";
 
 describe("localUrl", () => {
@@ -74,6 +75,15 @@ describe("startServer", () => {
     expect((await res.json()).source).toEqual({ type: "folder", path: dir });
   });
 
+  test("tells how to restart on the bound port, with an absolute review path", async () => {
+    const { restart } = await (await fetch(`${base}/api/session`)).json();
+    const port = new URL(base).port;
+    expect(restart.cwd).toBe(dir);
+    expect(restart.command).toBe(
+      `local-review --port ${port} --no-open --output-file ${join(dir, "reviews/nested/review.xml")} --folder ${dir}`,
+    );
+  });
+
   test("creates the output file's missing folders when saving", async () => {
     const res = await fetch(`${base}/api/review`, {
       method: "POST",
@@ -85,6 +95,26 @@ describe("startServer", () => {
     });
     expect(res.status).toBe(200);
     expect(await readFile(join(dir, "reviews/nested/review.xml"), "utf8")).toContain("<review");
+  });
+
+  test("refuses an export meant for another review", async () => {
+    const save = (path: string) =>
+      fetch(`${base}/api/review`, {
+        method: "POST",
+        headers: { [REVIEW_PATH_HEADER]: encodeURIComponent(path) },
+        body: JSON.stringify({
+          timestamp: "mine",
+          source: { type: "folder", path: dir },
+          files: [],
+        }),
+      });
+    const own = (await (await fetch(`${base}/api/session`)).json()).reviewPath;
+    expect((await save(own)).status).toBe(200);
+    const before = await readFile(own, "utf8");
+    const res = await save("/otro/reseña.xml");
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain(own);
+    expect(await readFile(own, "utf8")).toBe(before);
   });
 
   test("serves a folder image", async () => {

@@ -315,7 +315,7 @@ export function WalkthroughHeader({
   onSelectFocus: (focus: WalkthroughFocus) => void;
   onSelectFile: (path: string) => void;
 }) {
-  const reviewFiles = useReview().state.files;
+  const reviewFiles = useReview().shownFiles;
   const index = (
     <FileIndex
       paths={paths}
